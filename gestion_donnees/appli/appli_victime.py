@@ -120,7 +120,10 @@ def ouvrir_avec_systeme(chemin: Path) -> None:
 class AppliVictime(tk.Tk):
     def __init__(self, dossier: Path):
         super().__init__()
-        # self.iconbitmap('Drone_Yolo_MIG\gestion_donnees\appli\img\drone_icon.ico')
+        try:
+            self.iconbitmap(str(Path(__file__).resolve().parent / "img" / "Eye_of_Horus_bw.ico"))
+        except tk.TclError:
+            pass
         self.dossier = Path(dossier)
         self.cartes: list[tk.Widget] = []
         self.geometry("1120x720")
@@ -150,7 +153,7 @@ class AppliVictime(tk.Tk):
         entete = ttk.Frame(self)
         entete.pack(fill="x", padx=18, pady=(14, 8))
         entete.columnconfigure(0, weight=1)
-        ttk.Label(entete, text="VicRec — Reconnaissance de personnes en détresse", style="Titre.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(entete, text="Horus — Reconnaissance de personnes en détresse", style="Titre.TLabel").grid(row=0, column=0, sticky="w")
         # self.lbl_dossier = ttk.Label(entete, text=str(self.dossier), style="SousTitre.TLabel")
         # self.lbl_dossier.grid(row=1, column=0, sticky="w", pady=(2, 0))
         boutons = ttk.Frame(entete)
@@ -187,7 +190,7 @@ class AppliVictime(tk.Tk):
         for carte in self.cartes:
             carte.destroy()
         self.cartes = []
-        self.title(f"VicRec")
+        self.title(f"Horus")
         # self.lbl_dossier.config(text=str(self.dossier))
         self.canvas.yview_moveto(0)
         if not self.dossier.is_dir():
