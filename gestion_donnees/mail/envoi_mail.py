@@ -2,7 +2,6 @@ import os, smtplib, subprocess
 from datetime import datetime
 from email.message import EmailMessage
 import json
-import mimetypes
 
 mail = "ymig66048@gmail.com"
 mdp = "rlga wmnl owbi yxmg"
@@ -24,7 +23,8 @@ m.add_attachment(
 
 donnees_victimes = {'Nombre de victimes' : 0,
                     '\'Etat' : 'Non secouru',
-                    'Localisation' : (0, 0)}
+                    'Localisation' : (0, 0),
+                    'Heure' : '0h00'}
 
 with open("gestion_donnees/mail/victimes.json", 'w') as file:
     json.dump(donnees_victimes, file, indent=4)
