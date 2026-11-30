@@ -57,6 +57,8 @@ from yolo_pi.processing import Detection
 
 import enhance_detection_v2
 
+from PIL import ImageGrab
+
 WIN = "YOLO v2 - temps reel  (m: modele | p: mode Pi | s: capture | q: quitter)"
 
 
@@ -153,6 +155,10 @@ def main():
     infer_ms = deque(maxlen=30)
     mats_cache = {}  # matrices précalculées par taille d'image
     fid, n, fps = -1, 0, 0.0
+
+    number_of_victims = 0
+    number_of_screens = 0
+
     try:
         while True:
             fid, frame0 = cam.read(fid)
@@ -168,6 +174,18 @@ def main():
             all_dets, t_total = enhance_detection_v2.detect_rotations(pool, det, frame0, mats, workers)
             dets = enhance_detection_v2.merge_detections(all_dets, mats, frame0.shape)
             dets = enhance_detection_v2.intersection_over_unit(dets, seuil=0.25)
+
+            full_dets = [detections for detections in dets if detections.score > 0.9]
+
+            if len(full_dets) > number_of_victims:
+                print("maintenant")
+                number_of_screens += 1
+                screenshot = ImageGrab.grab()
+                screenshot.save(
+                    f"gestion_donnees/images_victimes/image{number_of_screens}.jpg",
+                    format="JPEG"
+                )
+                number_of_victims = len(full_dets)
 
             key_name = profile_key(det)
             if pi_mode:

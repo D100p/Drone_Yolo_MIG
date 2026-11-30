@@ -120,7 +120,7 @@ def ouvrir_avec_systeme(chemin: Path) -> None:
 class AppliVictime(tk.Tk):
     def __init__(self, dossier: Path):
         super().__init__()
-        self.iconbitmap('appli\img\drone_icon.ico')
+        # self.iconbitmap('Drone_Yolo_MIG\gestion_donnees\appli\img\drone_icon.ico')
         self.dossier = Path(dossier)
         self.cartes: list[tk.Widget] = []
         self.geometry("1120x720")
