@@ -54,6 +54,7 @@ ACCENT = "#2563eb"
 ACCENT_FONCE = "#1d4ed8"
 POLICE = "Segoe UI"
 
+INTERVALLE_RAFRAICHISSEMENT_MS = 30_000
 
 # --------------------------------------------------------------------------- EXIF
 
@@ -186,8 +187,49 @@ class AppliVictime(tk.Tk):
         self._configurer_styles()
         self._construire_interface()
         self.charger()
+        self._job_rafraichissement = None
+        self._dernier_scan = None
+        self.protocol("WM_DELETE_WINDOW", self._quitter)
+        self._planifier_rafraichissement()
 
-        # Chargement automatique toutes les x secondes
+        # Rechargement automatique toutes les x secondes
+
+    def _planifier_rafraichissement(self) -> None:
+        """(Re)planifie le prochain rafraîchissement auto (`after` est one-shot)."""
+        if self._job_rafraichissement is not None:
+            self.after_cancel(self._job_rafraichissement)
+        self._job_rafraichissement = self.after(INTERVALLE_RAFRAICHISSEMENT_MS,
+                                                 self._rafraichir_auto)
+
+    def _rafraichir_auto(self) -> None:
+        try:
+            if self._dossier_a_change():      # évite de tout reconstruire inutilement
+                self.charger()
+        except Exception as exc:              # un refresh auto ne doit jamais tuer l'app
+            print(f"Rafraîchissement auto ignoré : {exc}", file=sys.stderr)
+        finally:
+            self._planifier_rafraichissement()   # replanification même en cas d'erreur
+
+    def _signature_dossier(self) -> tuple:
+        """Empreinte rapide du contenu du dossier : (chemin relatif, taille, mtime)."""
+        sig = []
+        if self.dossier.is_dir():
+            for p in sorted(self.dossier.rglob("*")):
+                if p.is_file():
+                    st = p.stat()
+                    sig.append((str(p.relative_to(self.dossier)), st.st_size, st.st_mtime))
+        return tuple(sig)
+
+    def _dossier_a_change(self) -> bool:
+        sig = self._signature_dossier()
+        change = sig != self._dernier_scan
+        self._dernier_scan = sig
+        return change
+
+    def _quitter(self) -> None:
+        if self._job_rafraichissement is not None:
+            self.after_cancel(self._job_rafraichissement)
+        self.destroy()
 
     def _configurer_styles(self) -> None:
         style = ttk.Style(self)
