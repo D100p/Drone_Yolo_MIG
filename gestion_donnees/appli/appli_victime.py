@@ -4,6 +4,10 @@ Pour chaque image : miniature cliquable, données EXIF (date/heure, géolocalisa
 GPS) affichées en dessous, et un champ « Nombre de victimes » laissé vide
 (à compléter plus tard, hors EXIF).
 
+Deux onglets : « En attente » et « Secourues ». Le bouton « Victimes secourues »
+d'une carte écrit "Etat": "secouru" dans le JSON de la détection et déplace la
+carte vers l'onglet « Secourues » ; l'état persiste au rafraîchissement.
+
 Lancement :
     python appli_victime.py                 # dossier image_victime (à côté du script)
     python appli_victime.py CHEMIN_DOSSIER  # un autre dossier d'images
@@ -12,8 +16,10 @@ Dépendance : Pillow (pip install Pillow). Tkinter est inclus avec Python :
 aucune compilation nécessaire.
 """
 
+
 from __future__ import annotations
 
+import time
 import os
 import subprocess
 import sys
@@ -22,14 +28,17 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, ttk
+import math
+import json
 
 try:
     from PIL import ExifTags, Image, ImageOps, ImageTk
 except ImportError:
     raise SystemExit("Pillow est requis pour lire les images et l'EXIF : pip install Pillow")
 
+
 DOSSIER_PAR_DEFAUT = Path(__file__).resolve().parent / "image_victime"
-EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
+EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".json"}
 
 MINIATURE = (280, 190)   # taille max de la miniature (largeur, hauteur)
 LARGEUR_CARTE = 320      # largeur d'une carte -> sert au calcul du nombre de colonnes
@@ -94,13 +103,56 @@ def lire_exif(chemin: Path) -> dict:
     return resultat
 
 
-def lister_images(dossier: Path) -> list[tuple[Path, dict]]:
-    """Images du dossier triées par date EXIF (les sans-date d'abord, puis par nom)."""
+def _persister_etat(chemin_json: Path, data: dict, etat: str) -> None:
+    """Écrit l'état ('en_attente' / 'secouru') dans le JSON associé à la détection.
+
+    Travaille sur une copie de `data` pour ne pas modifier le dict en mémoire
+    (où 'Heure' est un datetime après lister_images).
+    """
+    copie = dict(data)
+    heure = copie.get('Heure')
+    if isinstance(heure, datetime):
+        copie['Heure'] = heure.strftime("%Y-%m-%d-%H-%M-%S")
+    copie['Etat'] = etat
+    with open(chemin_json, 'w', encoding='utf-8') as f:
+        json.dump(copie, f, indent=4, ensure_ascii=False)
+
+
+def score(heure, nb_victimes) -> float:
+    '''
+    Ajoute un score dans [0, 1[ à chaque image en fonction de l'heure et de nb_victimes
+    '''
+    current_time = datetime.now()
+    detla_t = (current_time - datetime.strptime(heure, "%Y-%m-%d-%H-%M-%S")).total_seconds()
+    score = (2/math.pi) * math.atan(detla_t/3600 * nb_victimes)
+    return score
+
+def lister_images(dossier: Path) -> list[tuple[Path, Path, dict, float, dict]]:
+    """Images du dossier triées par score.
+
+    Chaque élément : (chemin_image, chemin_json, exif, score, data).
+    """
     images = []
-    for chemin in sorted(dossier.iterdir()):
-        if chemin.is_file() and chemin.suffix.lower() in EXTENSIONS:
-            images.append((chemin, lire_exif(chemin)))
-    images.sort(key=lambda t: (t[1]["date_brute"] or "", t[0].name))
+    for sous_dossier in dossier.iterdir():
+        if not sous_dossier.is_dir():
+            continue
+        chm, chemin_json, data = Path(''), None, {}
+        heure, nb_victimes = '', 0
+        for chemin in sorted(sous_dossier.iterdir()):
+            if chemin.is_file() and chemin.suffix.lower() in EXTENSIONS:
+                if chemin.suffix.lower() == '.json':
+                    chemin_json = chemin
+                    with open(chemin, encoding='utf-8') as file:
+                        data = json.load(file)
+                        heure = data['Heure']
+                        data['Heure'] = datetime.strptime(data['Heure'], "%Y-%m-%d-%H-%M-%S")
+                        nb_victimes = data['Nombre de victimes']
+                else:
+                    chm = chemin
+        if chemin_json is None or str(chm) == '.':
+            continue  # sous-dossier sans JSON ou sans image : ignoré
+        images.append((chm, chemin_json, lire_exif(chm), score(heure, nb_victimes), data))
+    images.sort(key=lambda t: (t[3], t[2]["date_brute"] or "", t[0].name), reverse=True)
     return images
 
 
@@ -125,13 +177,17 @@ class AppliVictime(tk.Tk):
         except tk.TclError:
             pass
         self.dossier = Path(dossier)
-        self.cartes: list[tk.Widget] = []
+        self.cartes_attente: list[tk.Widget] = []
+        self.cartes_archives: list[tk.Widget] = []
         self.geometry("1120x720")
         self.minsize(760, 500)
         self.configure(bg=FOND)
+
         self._configurer_styles()
         self._construire_interface()
         self.charger()
+
+        # Chargement automatique toutes les x secondes
 
     def _configurer_styles(self) -> None:
         style = ttk.Style(self)
@@ -152,6 +208,7 @@ class AppliVictime(tk.Tk):
     def _construire_interface(self) -> None:
         entete = ttk.Frame(self)
         entete.pack(fill="x", padx=18, pady=(14, 8))
+
         entete.columnconfigure(0, weight=1)
         ttk.Label(entete, text="Horus — Reconnaissance de personnes en détresse", style="Titre.TLabel").grid(row=0, column=0, sticky="w")
         # self.lbl_dossier = ttk.Label(entete, text=str(self.dossier), style="SousTitre.TLabel")
@@ -165,52 +222,82 @@ class AppliVictime(tk.Tk):
         ttk.Button(boutons, text="Ouvrir le dossier",
                    command=lambda: ouvrir_avec_systeme(self.dossier)).pack(side="left", padx=4)
 
-        corps = ttk.Frame(self)
-        corps.pack(fill="both", expand=True, padx=18, pady=(0, 8))
-        self.canvas = tk.Canvas(corps, bg=FOND, highlightthickness=0)
-        barre = ttk.Scrollbar(corps, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=barre.set)
-        barre.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.interieur = ttk.Frame(self.canvas)
-        self._fenetre = self.canvas.create_window((0, 0), window=self.interieur, anchor="nw")
-        self.interieur.bind("<Configure>",
-                            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", self._on_canvas_configure)
-        self.canvas.bind("<MouseWheel>", self._molette)   # Windows / macOS
-        self.canvas.bind("<Button-4>", self._molette)     # Linux : haut
-        self.canvas.bind("<Button-5>", self._molette)     # Linux : bas
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        self.onglet_attente = ttk.Frame(self.notebook)
+        self.onglet_archives = ttk.Frame(self.notebook)
+        self.notebook.add(self.onglet_attente, text="En attente")
+        self.notebook.add(self.onglet_archives, text="Secourues")
+        self.canvas_attente, self.interieur_attente = self._creer_zone_defilante(self.onglet_attente)
+        self.canvas_archives, self.interieur_archives = self._creer_zone_defilante(self.onglet_archives)
 
         self.lbl_statut = ttk.Label(self, text="", style="SousTitre.TLabel", anchor="w")
         self.lbl_statut.pack(fill="x", padx=18, pady=(0, 10))
 
+    def _creer_zone_defilante(self, parent) -> tuple[tk.Canvas, ttk.Frame]:
+        """Canvas + scrollbar + frame intérieur défilant pour un onglet."""
+        canvas = tk.Canvas(parent, bg=FOND, highlightthickness=0)
+        barre = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=barre.set)
+        barre.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        interieur = ttk.Frame(canvas)
+        fenetre = canvas.create_window((0, 0), window=interieur, anchor="nw")
+        interieur.bind("<Configure>",
+                        lambda e, c=canvas: c.configure(scrollregion=c.bbox("all")))
+        canvas.bind("<Configure>",
+                    lambda e, c=canvas, f=fenetre: (c.itemconfigure(f, width=e.width),
+                                                    self._reorganiser()))
+        canvas.bind("<MouseWheel>", self._molette)   # Windows / macOS
+        canvas.bind("<Button-4>", self._molette)     # Linux : haut
+        canvas.bind("<Button-5>", self._molette)     # Linux : bas
+        return canvas, interieur
+
     # ------------------------------------------------------------------ contenu
 
     def charger(self) -> None:
-        for carte in self.cartes:
+        for carte in self.cartes_attente + self.cartes_archives:
             carte.destroy()
-        self.cartes = []
+        self.cartes_attente = []
+        self.cartes_archives = []
         self.title(f"Horus")
         # self.lbl_dossier.config(text=str(self.dossier))
-        self.canvas.yview_moveto(0)
+        self.canvas_attente.yview_moveto(0)
+        self.canvas_archives.yview_moveto(0)
         if not self.dossier.is_dir():
             self.lbl_statut.config(text=f"Dossier introuvable : {self.dossier}")
             return
         images = lister_images(self.dossier)
+        attente = [t for t in images if t[4].get('Etat', 'en_attente') != 'secouru']
+        archives = [t for t in images if t[4].get('Etat', 'en_attente') == 'secouru']
         if not images:
-            ttk.Label(self.interieur, style="SousTitre.TLabel", justify="center",
+            ttk.Label(self.interieur_attente, style="SousTitre.TLabel", justify="center",
                       text="Aucune image dans ce dossier.\n"
                            "Ajoute des photos dans image_victime puis clique sur « Rafraîchir »."
                       ).grid(padx=40, pady=60)
-            self.lbl_statut.config(text="0 image")
-            return
-        for chemin, exif in images:
-            self.cartes.append(self._creer_carte(chemin, exif))
+        for chemin, chemin_json, exif, score_, data in attente:
+            self.cartes_attente.append(self._creer_carte(
+                self.interieur_attente, chemin, chemin_json, exif, data,
+                urgency=math.floor(3*score_)))
+        for chemin, chemin_json, exif, score_, data in archives:
+            self.cartes_archives.append(self._creer_carte(
+                self.interieur_archives, chemin, chemin_json, exif, data,
+                urgency=math.floor(3*score_)))
         self._reorganiser()
-        self.lbl_statut.config(text=f"{len(images)} image(s) — {self.dossier}")
+        self._mettre_a_jour_onglets()
+        self.lbl_statut.config(text=f"{len(attente)} en attente — {len(archives)} secourue(s) — {self.dossier}")
 
-    def _creer_carte(self, chemin: Path, exif: dict) -> tk.Frame:
-        carte = tk.Frame(self.interieur, bg=BORDURE, highlightthickness=0)  # bordure 1 px
+    def _creer_carte(self, parent, chemin: Path, chemin_json: Path, exif: dict, data, urgency=1) -> tk.Frame:
+        secouru = data.get('Etat', 'en_attente') == 'secouru'
+        if secouru:
+            border_color = 'green'
+        elif urgency == 0:
+            border_color = 'yellow'
+        elif urgency == 1:
+            border_color = 'orange'
+        else:
+            border_color = 'red'
+        carte = tk.Frame(parent, bg=border_color, highlightthickness=0, border=3)
         contenu = tk.Frame(carte, bg=CARTE, highlightthickness=0)
         contenu.pack(padx=1, pady=1, fill="both", expand=True)
 
@@ -234,32 +321,73 @@ class AppliVictime(tk.Tk):
 
         tk.Label(contenu, text=chemin.name, bg=CARTE, fg=TEXTE,
                  font=(POLICE, 10, "bold")).pack(padx=10, anchor="w")
-        tk.Label(contenu, text=f"Date : {exif['date'] or 'non renseignée'}",
+        tk.Label(contenu, text=f"Temps depuis détection : {(datetime.now().replace(microsecond=0) - data['Heure'].replace(microsecond=0)) or 'non renseignée'}",
                  bg=CARTE, fg=SECONDAIRE, font=(POLICE, 9)).pack(padx=10, anchor="w", pady=(2, 0))
 
-        if exif["gps"]:
-            lat, lon = exif["gps"]
+        if exif["gps"] or data['Localisation']:
+            lat, lon = data['Localisation'] or exif["gps"]
             ligne_gps = tk.Frame(contenu, bg=CARTE)
             ligne_gps.pack(padx=10, anchor="w", pady=(2, 0))
-            tk.Label(ligne_gps, text=f"GPS : {formater_gps(exif['gps'])}",
-                     bg=CARTE, fg=SECONDAIRE, font=(POLICE, 9)).pack(side="left")
-            tk.Button(ligne_gps, text="voir sur la carte", bg=CARTE, fg=ACCENT, bd=0,
+            tk.Button(ligne_gps, text=f"GPS : {formater_gps([lat, lon])}", bg=CARTE, fg=ACCENT, bd=0,
                       cursor="hand2", font=(POLICE, 9, "underline"),
                       command=lambda la=lat, lo=lon:
                       webbrowser.open(f"https://www.google.com/maps?q={la},{lo}")
-                      ).pack(side="left", padx=(6, 0))
+                      ).pack(side="left")
         else:
             tk.Label(contenu, text="GPS : non renseigné", bg=CARTE, fg=SECONDAIRE,
                      font=(POLICE, 9)).pack(padx=10, anchor="w", pady=(2, 0))
 
-        # Description « nombre de victimes » — laissée vide, hors EXIF (à adapter plus tard)
+        # Description « nombre de victimes »
         tk.Frame(contenu, bg=BORDURE, height=1).pack(fill="x", padx=10, pady=(8, 4))
-        tk.Label(contenu, text="Nombre de victimes :", bg=CARTE, fg=TEXTE,
-                 font=(POLICE, 9, "bold")).pack(padx=10, anchor="w")
-        entree = tk.Entry(contenu, width=8, font=(POLICE, 10), relief="solid", bd=1,
-                          highlightthickness=1, highlightcolor=BORDURE)
-        entree.pack(padx=10, anchor="w", pady=(2, 12), ipady=2)
+        tk.Label(contenu, text="Nombre de victimes détectées :", bg=CARTE, fg=TEXTE,
+                 font=(POLICE, 13, "bold")).pack(padx=10, anchor="w")
+        tk.Label(contenu, text=str(data['Nombre de victimes']), bg=CARTE, fg='red',
+                         font=(POLICE, 13, "bold")).pack(padx=10, anchor="w")
+
+        def archive():
+            self._basculer_secouru(carte, chemin, chemin_json, exif, data, urgency)
+
+        # Bouton Victimes secourues
+        bouton_archive = tk.Button(
+            contenu,
+            text="Remettre en attente" if secouru else "Victimes secourues",
+            command=archive,
+            bg="#d9ead3" if secouru else CARTE,
+            fg="green" if secouru else TEXTE,
+            font=(POLICE, 10, "bold"),
+            cursor="hand2"
+        )
+        bouton_archive.pack(
+            padx=10,
+            pady=10,
+            fill="x"
+        )
         return carte
+
+    def _basculer_secouru(self, carte: tk.Frame, chemin: Path, chemin_json: Path,
+                        exif: dict, data, urgency: int) -> None:
+        """Bascule l'état entre 'en_attente' et 'secouru' (persistance disque + onglet)."""
+        secouru = data.get('Etat', 'en_attente') == 'secouru'
+        nouvel_etat = 'en_attente' if secouru else 'secouru'
+        liste_source = self.cartes_archives if secouru else self.cartes_attente
+        liste_cible  = self.cartes_attente if secouru else self.cartes_archives
+        zone_cible   = self.interieur_attente if secouru else self.interieur_archives
+
+        _persister_etat(chemin_json, data, nouvel_etat)   # écrit "Etat" dans le JSON
+        data['Etat'] = nouvel_etat
+        if carte in liste_source:
+            liste_source.remove(carte)
+        carte.destroy()
+        nouvelle = self._creer_carte(zone_cible, chemin, chemin_json, exif, data, urgency=urgency)
+        liste_cible.append(nouvelle)
+        self._reorganiser()
+        self._mettre_a_jour_onglets()
+        self.lbl_statut.config(text=f"{len(self.cartes_attente)} en attente — "
+                                f"{len(self.cartes_archives)} secourue(s) — {self.dossier}")
+
+    def _mettre_a_jour_onglets(self) -> None:
+        self.notebook.tab(self.onglet_attente, text=f"En attente ({len(self.cartes_attente)})")
+        self.notebook.tab(self.onglet_archives, text=f"Secourues ({len(self.cartes_archives)})")
 
     # ------------------------------------------------------------------ eventos
 
@@ -269,18 +397,16 @@ class AppliVictime(tk.Tk):
             self.dossier = Path(choix)
             self.charger()
 
-    def _on_canvas_configure(self, event) -> None:
-        self.canvas.itemconfigure(self._fenetre, width=event.width)
-        self._reorganiser()
-
     def _reorganiser(self) -> None:
-        largeur = self.canvas.winfo_width()
-        if largeur < 50:
-            return
-        colonnes = max(1, largeur // (LARGEUR_CARTE + ESPACEMENT))
-        for i, carte in enumerate(self.cartes):
-            carte.grid(row=i // colonnes, column=i % colonnes,
-                       padx=ESPACEMENT // 2, pady=ESPACEMENT // 2, sticky="n")
+        for canvas, cartes in ((self.canvas_attente, self.cartes_attente),
+                               (self.canvas_archives, self.cartes_archives)):
+            largeur = canvas.winfo_width()
+            if largeur < 50:
+                continue
+            colonnes = max(1, largeur // (LARGEUR_CARTE + ESPACEMENT))
+            for i, carte in enumerate(cartes):
+                carte.grid(row=i // colonnes, column=i % colonnes,
+                           padx=ESPACEMENT // 2, pady=ESPACEMENT // 2, sticky="n")
 
     def _molette(self, event) -> None:
         if event.num == 4:
@@ -289,7 +415,7 @@ class AppliVictime(tk.Tk):
             delta = 1
         else:
             delta = -1 if event.delta > 0 else 1
-        self.canvas.yview_scroll(delta, "units")
+        event.widget.yview_scroll(delta, "units")
 
 
 def main() -> None:

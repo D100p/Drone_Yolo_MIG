@@ -22,9 +22,9 @@ m.add_attachment(
 )
 
 donnees_victimes = {'Nombre de victimes' : 0,
-                    '\'Etat' : 'Non secouru',
-                    'Localisation' : (0, 0),
-                    'Heure' : '0h00'}
+                    'Localisation' : [0, 0],
+                    'Heure' : '0h00',
+                    'Etat' : 'en_attente'}
 
 with open("gestion_donnees/mail/victimes.json", 'w') as file:
     json.dump(donnees_victimes, file, indent=4)
